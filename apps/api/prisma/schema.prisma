@@ -1,0 +1,239 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserRole {
+  ANALYST
+  BROKER
+}
+
+enum TpaFormat {
+  TPA_ONE
+  TPA_TWO
+}
+
+enum UploadStatus {
+  PENDING
+  COMPLETED
+  COMPLETED_WITH_ERRORS
+  FAILED
+}
+
+enum ClaimStatus {
+  PAID
+  REVERSED
+  VOIDED
+}
+
+enum AlertThreshold {
+  PCT_50
+  PCT_75
+  PCT_100
+}
+
+enum AlertStatus {
+  OPEN
+  ACKNOWLEDGED
+}
+
+model Brokerage {
+  id        String          @id @default(cuid())
+  name      String          @unique
+  users     User[]
+  groups    EmployerGroup[]
+  createdAt DateTime        @default(now())
+  updatedAt DateTime        @updatedAt
+}
+
+model User {
+  id                   String                 @id @default(cuid())
+  email                String                 @unique
+  passwordHash         String
+  fullName             String
+  role                 UserRole
+  brokerageId          String?
+  brokerage            Brokerage?             @relation(fields: [brokerageId], references: [id], onDelete: SetNull)
+  claimUploads         ClaimUpload[]
+  alertAcknowledgements AlertAcknowledgement[]
+  createdAt            DateTime               @default(now())
+  updatedAt            DateTime               @updatedAt
+
+  @@index([brokerageId])
+}
+
+model EmployerGroup {
+  id           String            @id // e.g. GA, GB, GC, GD
+  name         String
+  brokerageId  String?
+  brokerage    Brokerage?        @relation(fields: [brokerageId], references: [id], onDelete: SetNull)
+  members      Member[]
+  policies     Policy[]
+  lasers       LaserDeductible[]
+  claims       Claim[]
+  claimUploads ClaimUpload[]
+  alerts       Alert[]
+  createdAt    DateTime          @default(now())
+  updatedAt    DateTime          @updatedAt
+
+  @@index([brokerageId])
+}
+
+model Member {
+  id           String            @id @default(cuid())
+  groupId      String
+  group        EmployerGroup     @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  memberCode   String            // e.g. A-0001
+  firstName    String
+  lastName     String
+  dateOfBirth  DateTime          @db.Date
+  relationship String
+  lasers       LaserDeductible[]
+  claims       Claim[]
+  alerts       Alert[]
+  createdAt    DateTime          @default(now())
+  updatedAt    DateTime          @updatedAt
+
+  @@unique([groupId, memberCode])
+  @@index([groupId])
+}
+
+model Policy {
+  id                 String            @id @default(cuid())
+  groupId            String
+  group              EmployerGroup     @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  policyStart        DateTime          @db.Date
+  policyEnd          DateTime          @db.Date
+  specificDeductible Decimal           @db.Decimal(14, 2)
+  lasers             LaserDeductible[]
+  claims             Claim[]
+  alerts             Alert[]
+  createdAt          DateTime          @default(now())
+  updatedAt          DateTime          @updatedAt
+
+  @@unique([groupId, policyStart])
+  @@index([groupId, policyStart, policyEnd])
+}
+
+model LaserDeductible {
+  id                 String        @id @default(cuid())
+  groupId            String
+  group              EmployerGroup @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  memberId           String
+  member             Member        @relation(fields: [memberId], references: [id], onDelete: Cascade)
+  policyId           String
+  policy             Policy        @relation(fields: [policyId], references: [id], onDelete: Cascade)
+  specificDeductible Decimal       @db.Decimal(14, 2)
+  createdAt          DateTime      @default(now())
+  updatedAt          DateTime      @updatedAt
+
+  @@unique([memberId, policyId])
+  @@index([groupId])
+}
+
+model ClaimUpload {
+  id             String           @id @default(cuid())
+  groupId        String
+  group          EmployerGroup    @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  uploadedById   String
+  uploadedBy     User             @relation(fields: [uploadedById], references: [id], onDelete: Restrict)
+  fileName       String
+  fileHash       String
+  tpaFormat      TpaFormat
+  status         UploadStatus     @default(PENDING)
+  totalRows      Int              @default(0)
+  successfulRows Int              @default(0)
+  failedRows     Int              @default(0)
+  claimVersions  ClaimVersion[]
+  failedClaimRows FailedClaimRow[]
+  createdAt      DateTime         @default(now())
+  updatedAt      DateTime         @updatedAt
+
+  @@index([groupId, createdAt])
+  @@index([fileHash])
+}
+
+model FailedClaimRow {
+  id        String      @id @default(cuid())
+  uploadId  String
+  upload    ClaimUpload @relation(fields: [uploadId], references: [id], onDelete: Cascade)
+  rowNumber Int
+  rawRow    Json
+  reason    String
+  createdAt DateTime    @default(now())
+
+  @@index([uploadId])
+}
+
+model Claim {
+  id             String         @id @default(cuid())
+  groupId        String
+  group          EmployerGroup  @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  claimNumber    String
+  memberId       String
+  member         Member         @relation(fields: [memberId], references: [id], onDelete: Cascade)
+  policyId       String?
+  policy         Policy?        @relation(fields: [policyId], references: [id], onDelete: SetNull)
+  currentVersion Int
+  versions       ClaimVersion[]
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+
+  @@unique([groupId, claimNumber])
+  @@index([memberId, policyId])
+}
+
+model ClaimVersion {
+  id              String      @id @default(cuid())
+  claimId         String
+  claim           Claim       @relation(fields: [claimId], references: [id], onDelete: Cascade)
+  uploadId        String
+  upload          ClaimUpload @relation(fields: [uploadId], references: [id], onDelete: Restrict)
+  versionNumber   Int
+  serviceDate     DateTime    @db.Date
+  paidDate        DateTime    @db.Date
+  rawAmount       Decimal     @db.Decimal(14, 2)
+  effectiveAmount Decimal     @db.Decimal(14, 2)
+  status          ClaimStatus
+  diagnosisCode   String?
+  rawPayload      Json
+  createdAt       DateTime    @default(now())
+
+  @@unique([claimId, versionNumber])
+  @@index([uploadId])
+}
+
+model Alert {
+  id                  String                @id @default(cuid())
+  groupId             String
+  group               EmployerGroup         @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  memberId            String
+  member              Member                @relation(fields: [memberId], references: [id], onDelete: Cascade)
+  policyId            String
+  policy              Policy                @relation(fields: [policyId], references: [id], onDelete: Cascade)
+  threshold           AlertThreshold
+  spendAtTrigger      Decimal               @db.Decimal(14, 2)
+  deductibleAtTrigger Decimal               @db.Decimal(14, 2)
+  status              AlertStatus           @default(OPEN)
+  acknowledgement     AlertAcknowledgement?
+  createdAt           DateTime              @default(now())
+  updatedAt           DateTime              @updatedAt
+
+  @@unique([memberId, policyId, threshold])
+  @@index([groupId, status, createdAt])
+}
+
+model AlertAcknowledgement {
+  id               String   @id @default(cuid())
+  alertId          String   @unique
+  alert            Alert    @relation(fields: [alertId], references: [id], onDelete: Cascade)
+  acknowledgedById String
+  acknowledgedBy   User     @relation(fields: [acknowledgedById], references: [id], onDelete: Restrict)
+  note             String
+  createdAt        DateTime @default(now())
+}
+

@@ -1,37 +1,99 @@
-# Engineering take-home: stop-loss claims monitor
+# Stop-Loss Claims Monitor
 
-Thank you for taking the time to do this assessment.
+Full-stack foundation for a specific stop-loss insurance claims monitoring platform. Analysts upload monthly TPA claim files, the system tracks member spend per policy year against group and laser deductibles, and raises threshold alerts at 50%, 75%, and 100%.
 
-You'll build a small full-stack app for a fictional health insurer that sells stop-loss cover to self-funded
-employers. Analysts upload monthly claim files, the app tracks each member's spend for the policy year, and it raises
-alerts as members get close to their deductible. No insurance background is needed.
+## Current Implementation Status
 
-We expect you to use AI tools (Claude Code, Cursor, Copilot, agents, whatever you work with), and we're interested in
-how you use them. The core should take about 10–12 hours with AI tools.
+This repository currently contains the **complete Phase 1 architectural foundation**:
+- **Implemented & runnable**: Monorepo workspace, PostgreSQL + Prisma schema & seed script, NestJS modular API, JWT HTTP-only cookie authentication, role-based access control (`ANALYST` vs `BROKER`), brokerage group isolation (`GroupAccessService`), Swagger/OpenAPI docs, Next.js 16 App Router dashboard & login UI, Docker Compose setup, Jest/Supertest auth & RBAC tests, GitHub Actions CI, and AWS Terraform foundation.
+- **Scaffolded for Phase 2**: Full TPA One (`GA_*`) / TPA Two (`GB_*`) CSV ingestion pipeline (`POST /api/claims/upload` returns `501 Not Implemented` after header validation), claim-version reconciliation, spend aggregation, and automated threshold alert generation.
 
-## What's in this repository
+## Architecture
 
-| File | What it covers |
-|---|---|
-| [`BRIEF.md`](BRIEF.md) | **Start here.** The assignment, what's core and what's optional, and what to submit |
-| [`STOP_LOSS_RULES.md`](STOP_LOSS_RULES.md) | The business rules: claim versions, spend, policy years and alerts |
-| [`PERSONAS.md`](PERSONAS.md) | Who uses the app, and suggested seed logins |
-| [`data/`](data) | Policies, lasers, members, and monthly claim files for two groups from two claims administrators |
+```mermaid
+flowchart LR
+    User["Analyst / Broker Browser"] --> Web["Next.js 16 App (Port 3000)"]
+    Web -->|"HTTP-only Cookie JWT (/api/*)"| Api["NestJS REST API (Port 4000)"]
+    Api -->|"Prisma ORM"| Db[("PostgreSQL 16")]
+    Api -->|"Seed Data"| Data["data/*.csv"]
+```
 
-Suggested reading order: `BRIEF.md`, then `STOP_LOSS_RULES.md`, then `PERSONAS.md`.
+## Technology Stack
 
-## Getting started
+- **Frontend**: Next.js 16 (App Router), React 19, TypeScript (strict), Tailwind CSS, TanStack Query, React Hook Form + Zod, TanStack Table, Recharts, Lucide icons.
+- **Backend**: NestJS 11, TypeScript (strict), Prisma ORM, PostgreSQL 16, Passport JWT + HTTP-only cookies, bcrypt, class-validator, Multer, Swagger/OpenAPI.
+- **Testing & Ops**: Jest, Supertest, Docker & Docker Compose, GitHub Actions, Terraform (AWS ECS Fargate + RDS + ECR + Secrets Manager).
 
-Clone or download this repository and build your solution in **your own new repository**. There's no need to fork
-this one, and please don't open pull requests or issues against it.
+## Folder Structure
 
-Some rules are less precise than they could be, as in real work. Make a sensible call and record it in
-your `DECISIONS.md`; the brief explains what we're looking for.
+```text
+stop-loss-claims-monitor/
+├── apps/
+│   ├── api/                 # NestJS backend + Prisma schema/migrations/seed
+│   └── web/                 # Next.js 16 App Router frontend
+├── data/                    # Original assessment CSVs (preserved)
+├── infrastructure/terraform/# AWS ECS/RDS/ECR Terraform configuration
+├── .github/workflows/       # CI pipeline
+└── docker-compose.yml       # Local Postgres + API + Web orchestration
+```
 
-## Submitting
+## Prerequisites
 
-Submit your work as a **public GitHub repository** and send us the link by the agreed deadline. Keep
-your real commit history; please don't squash it. The [Submit](BRIEF.md#submit) section of the brief lists the
-documents to include.
+- Node.js 20+ and npm 10+
+- Docker & Docker Compose (for containerized run)
 
-All data here is synthetic. Nothing you build will be used in our product.
+## Environment Setup
+
+Copy `.env.example` to `.env` if running outside Docker Compose:
+
+```bash
+cp .env.example .env
+```
+
+## Running with Docker Compose
+
+```bash
+docker compose up --build
+```
+
+This starts PostgreSQL, runs Prisma migrations (`prisma migrate deploy`), seeds `data/` reference records and user logins (`prisma/seed.ts`), and launches the API (`http://localhost:4000`) and Web UI (`http://localhost:3000`).
+
+## Database Migration & Seed Commands
+
+```bash
+# Generate Prisma client
+npm run prisma:generate
+
+# Run migrations (requires running PostgreSQL)
+npm run prisma:migrate
+
+# Seed brokerages, users, groups, policies, members, and lasers
+npm run prisma:seed
+```
+
+## Seed Account Credentials (Development Only)
+
+| Role | Email | Password | Group Scope |
+|---|---|---|---|
+| Analyst | `analyst@example.test` | `DevPassword123!` | All groups (`GA`, `GB`, `GC`, `GD`) |
+| Broker | `broker.a@example.test` | `DevPassword123!` | Group A (`GA`) only |
+| Broker | `broker.b@example.test` | `DevPassword123!` | Group B (`GB`) only |
+
+## API Documentation
+
+Swagger/OpenAPI UI is served at:
+- `http://localhost:4000/api/docs`
+
+## Testing Commands
+
+```bash
+# Unit tests (including auth, RBAC, and group isolation)
+npm run test --workspace=apps/api
+
+# End-to-end Supertest suite
+npm run test:e2e --workspace=apps/api
+
+# TypeScript checks & lint
+npm run typecheck
+npm run lint
+```
