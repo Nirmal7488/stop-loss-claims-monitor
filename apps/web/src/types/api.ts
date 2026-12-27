@@ -40,12 +40,51 @@ export interface MemberRecord {
   lasers: Array<{ policyId: string; specificDeductible: string }>;
 }
 
+export interface RankedMemberSpend {
+  memberId: string;
+  memberCode: string;
+  memberName: string;
+  groupId: string;
+  groupName: string;
+  policyId: string;
+  policyStart: string;
+  policyEnd: string;
+  deductible: string;
+  isLasered: boolean;
+  spend: string;
+  percentUsed: number;
+  excess: string;
+}
+
 export interface SpendSummary {
   groupCount: number;
   memberCount: number;
   claimCount: number;
   openAlertCount: number;
-  calculationStatus: string;
+  totalSpend: string;
+  totalExcess: string;
+  groupSpend: Array<{ groupId: string; groupName: string; spend: number }>;
+  topMembers: RankedMemberSpend[];
+}
+
+export interface FailedClaimRowItem {
+  id?: string;
+  rowNumber: number;
+  reason: string;
+  rawRow: Record<string, unknown>;
+}
+
+export interface UploadClaimResult {
+  uploadId: string;
+  groupId: string;
+  fileName: string;
+  tpaFormat: string;
+  status: string;
+  totalRows: number;
+  successfulRows: number;
+  failedRows: number;
+  alertsRaised: number;
+  failures: FailedClaimRowItem[];
 }
 
 export interface ClaimUploadRecord {
@@ -60,6 +99,7 @@ export interface ClaimUploadRecord {
   createdAt: string;
   group: { id: string; name: string };
   uploadedBy: { id: string; email: string; fullName: string };
+  failedClaimRows?: FailedClaimRowItem[];
 }
 
 export type AlertThreshold = 'PCT_50' | 'PCT_75' | 'PCT_100';

@@ -4,9 +4,11 @@ Full-stack foundation for a specific stop-loss insurance claims monitoring platf
 
 ## Current Implementation Status
 
-This repository currently contains the **complete Phase 1 architectural foundation**:
-- **Implemented & runnable**: Monorepo workspace, PostgreSQL + Prisma schema & seed script, NestJS modular API, JWT HTTP-only cookie authentication, role-based access control (`ANALYST` vs `BROKER`), brokerage group isolation (`GroupAccessService`), Swagger/OpenAPI docs, Next.js 16 App Router dashboard & login UI, Docker Compose setup, Jest/Supertest auth & RBAC tests, GitHub Actions CI, and AWS Terraform foundation.
-- **Scaffolded for Phase 2**: Full TPA One (`GA_*`) / TPA Two (`GB_*`) CSV ingestion pipeline (`POST /api/claims/upload` returns `501 Not Implemented` after header validation), claim-version reconciliation, spend aggregation, and automated threshold alert generation.
+Core application features are implemented and runnable:
+- **Auth & RBAC**: JWT HTTP-only cookie authentication, `ANALYST` vs `BROKER` roles, and backend-enforced brokerage group isolation (`GroupAccessService`).
+- **Claim Ingestion & Versioning**: `POST /api/claims/upload` parses both TPA One (`GA_*`) and TPA Two (`GB_*`) CSV layouts, skips summary/comment lines, reports row-level failures, enforces claim-version replacement/reversal/idempotency rules, and handles same-version conflicts.
+- **Spend & Alerts**: Computes policy-year spend using current claim versions, applies member-specific `LaserDeductible` overrides, ranks members by `% used`, calculates `excess`, and raises once-per-threshold alerts at 50%, 75%, and 100% with analyst acknowledgement notes.
+- **Tests & Ops**: Jest unit tests, Supertest E2E auth/RBAC tests, GitHub Actions CI, Docker Compose, and AWS Terraform foundation.
 
 ## Architecture
 

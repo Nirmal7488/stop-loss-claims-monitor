@@ -1,12 +1,22 @@
+import { Injectable, NotFoundException } from '@nestjs/common';
 import {
-  Injectable,
-  NotFoundException,
-  NotImplementedException,
-} from '@nestjs/common';
+  ClaimStatus,
+  Prisma,
+  UploadStatus,
+} from '@prisma/client';
+import * as crypto from 'crypto';
+import { AlertEvaluatorService } from '../alerts/alert-evaluator.service';
 import { AuthenticatedUser } from '../common/auth/authenticated-user.interface';
 import { GroupAccessService } from '../common/auth/group-access.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { UploadClaimResponseDto } from './dto/upload-claim-response.dto';
+import { RowParseFailure } from './parsers/claim-parser.interface';
+import { TpaParserRegistry } from './parsers/tpa-parser.registry';
 import { ClaimUploadValidator } from './validators/claim-upload.validator';
+
+function toIsoDateKey(date: Date): string {
+  return date.toISOString().slice(0, 10);
+}
 
 @Injectable()
 export class ClaimsService {
@@ -14,19 +24,260 @@ export class ClaimsService {
     private readonly prisma: PrismaService,
     private readonly groupAccess: GroupAccessService,
     private readonly validator: ClaimUploadValidator,
+    private readonly parserRegistry: TpaParserRegistry,
+    private readonly alertEvaluator: AlertEvaluatorService,
   ) {}
 
   async uploadFile(
-    _user: AuthenticatedUser,
+    user: AuthenticatedUser,
     file: Express.Multer.File,
-  ): Promise<never> {
-    // Validate filename prefix & TPA header detection early
-    this.validator.extractGroupIdFromFilename(file.originalname);
-    const firstLines = file.buffer.toString('utf-8').split(/\r?\n/, 2).join('\n');
-    this.validator.detectTpaFormat(firstLines);
+  ): Promise<UploadClaimResponseDto> {
+    const groupId = this.validator.extractGroupIdFromFilename(file.originalname);
+    const group = await this.prisma.employerGroup.findUnique({
+      where: { id: groupId },
+      select: { id: true },
+    });
+    if (!group) {
+      throw new NotFoundException(`Employer group "${groupId}" not found`);
+    }
 
-    throw new NotImplementedException(
-      'Claim file ingestion, version reconciliation, and alert evaluation are scheduled for the next implementation phase.',
+    const content = file.buffer.toString('utf-8');
+    const firstLines = content.split(/\r?\n/, 3).join('\n');
+    const tpaFormat = this.validator.detectTpaFormat(firstLines);
+    const parser = this.parserRegistry.getParser(tpaFormat);
+    const parsed = parser.parse(content);
+    const fileHash = crypto
+      .createHash('sha256')
+      .update(file.buffer)
+      .digest('hex');
+
+    return this.prisma.$transaction(
+      async (tx) => {
+        const upload = await tx.claimUpload.create({
+          data: {
+            groupId,
+            uploadedById: user.id,
+            fileName: file.originalname,
+            fileHash,
+            tpaFormat,
+            status: UploadStatus.PENDING,
+            totalRows: parsed.totalRows,
+          },
+        });
+
+        const [members, policies] = await Promise.all([
+          tx.member.findMany({ where: { groupId } }),
+          tx.policy.findMany({
+            where: { groupId },
+            orderBy: { policyStart: 'asc' },
+          }),
+        ]);
+
+        const memberByCode = new Map(members.map((m) => [m.memberCode, m]));
+        const claimNumbers = Array.from(
+          new Set(parsed.rows.map((r) => r.claimNumber)),
+        );
+
+        const existingClaims =
+          claimNumbers.length > 0
+            ? await tx.claim.findMany({
+                where: { groupId, claimNumber: { in: claimNumbers } },
+                include: { versions: true },
+              })
+            : [];
+
+        const claimMap = new Map(
+          existingClaims.map((c) => [c.claimNumber, c]),
+        );
+
+        const failures: RowParseFailure[] = [...parsed.failures];
+        let successfulRows = 0;
+        const affectedMemberPolicies = new Set<string>();
+
+        for (const row of parsed.rows) {
+          const member = memberByCode.get(row.memberCode);
+          if (!member) {
+            failures.push({
+              rowNumber: row.rowNumber,
+              rawRow: row.rawPayload,
+              reason: `Unknown member "${row.memberCode}" for group ${groupId}`,
+            });
+            continue;
+          }
+
+          const policy = policies.find(
+            (p) =>
+              row.serviceDate.getTime() >= p.policyStart.getTime() &&
+              row.serviceDate.getTime() <= p.policyEnd.getTime(),
+          );
+
+          const effectiveAmount =
+            row.status === ClaimStatus.REVERSED ||
+            row.status === ClaimStatus.VOIDED
+              ? '0.00'
+              : row.rawAmount;
+
+          const existingClaim = claimMap.get(row.claimNumber);
+
+          if (!existingClaim) {
+            const created = await tx.claim.create({
+              data: {
+                groupId,
+                claimNumber: row.claimNumber,
+                memberId: member.id,
+                policyId: policy?.id ?? null,
+                currentVersion: row.versionNumber,
+                versions: {
+                  create: {
+                    uploadId: upload.id,
+                    versionNumber: row.versionNumber,
+                    serviceDate: row.serviceDate,
+                    paidDate: row.paidDate,
+                    rawAmount: new Prisma.Decimal(row.rawAmount),
+                    effectiveAmount: new Prisma.Decimal(effectiveAmount),
+                    status: row.status,
+                    diagnosisCode: row.diagnosisCode,
+                    rawPayload: row.rawPayload as Prisma.InputJsonValue,
+                  },
+                },
+              },
+              include: { versions: true },
+            });
+            claimMap.set(row.claimNumber, created);
+            successfulRows++;
+            if (policy) {
+              affectedMemberPolicies.add(`${member.id}::${policy.id}`);
+            }
+            continue;
+          }
+
+          const existingVersion = existingClaim.versions.find(
+            (v) => v.versionNumber === row.versionNumber,
+          );
+
+          if (existingVersion) {
+            const sameValues =
+              existingClaim.memberId === member.id &&
+              toIsoDateKey(existingVersion.serviceDate) ===
+                toIsoDateKey(row.serviceDate) &&
+              toIsoDateKey(existingVersion.paidDate) ===
+                toIsoDateKey(row.paidDate) &&
+              new Prisma.Decimal(existingVersion.rawAmount).toFixed(2) ===
+                row.rawAmount &&
+              existingVersion.status === row.status;
+
+            if (sameValues) {
+              // Idempotent resend / duplicate row: no-op
+              successfulRows++;
+              continue;
+            }
+
+            failures.push({
+              rowNumber: row.rowNumber,
+              rawRow: row.rawPayload,
+              reason: `Claim ${row.claimNumber} version ${row.versionNumber} already exists with different values`,
+            });
+            continue;
+          }
+
+          // New version for an existing claim
+          const createdVersion = await tx.claimVersion.create({
+            data: {
+              claimId: existingClaim.id,
+              uploadId: upload.id,
+              versionNumber: row.versionNumber,
+              serviceDate: row.serviceDate,
+              paidDate: row.paidDate,
+              rawAmount: new Prisma.Decimal(row.rawAmount),
+              effectiveAmount: new Prisma.Decimal(effectiveAmount),
+              status: row.status,
+              diagnosisCode: row.diagnosisCode,
+              rawPayload: row.rawPayload as Prisma.InputJsonValue,
+            },
+          });
+          existingClaim.versions.push(createdVersion);
+
+          if (row.versionNumber > existingClaim.currentVersion) {
+            const previousPolicyId = existingClaim.policyId;
+            const previousMemberId = existingClaim.memberId;
+
+            await tx.claim.update({
+              where: { id: existingClaim.id },
+              data: {
+                currentVersion: row.versionNumber,
+                memberId: member.id,
+                policyId: policy?.id ?? null,
+              },
+            });
+            existingClaim.currentVersion = row.versionNumber;
+            existingClaim.memberId = member.id;
+            existingClaim.policyId = policy?.id ?? null;
+
+            if (previousPolicyId) {
+              affectedMemberPolicies.add(
+                `${previousMemberId}::${previousPolicyId}`,
+              );
+            }
+            if (policy) {
+              affectedMemberPolicies.add(`${member.id}::${policy.id}`);
+            }
+          }
+
+          successfulRows++;
+        }
+
+        failures.sort((a, b) => a.rowNumber - b.rowNumber);
+
+        if (failures.length > 0) {
+          await tx.failedClaimRow.createMany({
+            data: failures.map((f) => ({
+              uploadId: upload.id,
+              rowNumber: f.rowNumber,
+              rawRow: f.rawRow as Prisma.InputJsonValue,
+              reason: f.reason,
+            })),
+          });
+        }
+
+        const finalStatus =
+          failures.length === 0
+            ? UploadStatus.COMPLETED
+            : UploadStatus.COMPLETED_WITH_ERRORS;
+
+        await tx.claimUpload.update({
+          where: { id: upload.id },
+          data: {
+            status: finalStatus,
+            successfulRows,
+            failedRows: failures.length,
+          },
+        });
+
+        let alertsRaised = 0;
+        for (const key of affectedMemberPolicies) {
+          const [memberId, policyId] = key.split('::');
+          alertsRaised += await this.alertEvaluator.evaluateMemberPolicyAlerts(
+            tx,
+            groupId,
+            memberId,
+            policyId,
+          );
+        }
+
+        return {
+          uploadId: upload.id,
+          groupId,
+          fileName: file.originalname,
+          tpaFormat,
+          status: finalStatus,
+          totalRows: parsed.totalRows,
+          successfulRows,
+          failedRows: failures.length,
+          alertsRaised,
+          failures,
+        };
+      },
+      { timeout: 60000 },
     );
   }
 

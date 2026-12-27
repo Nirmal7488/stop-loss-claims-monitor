@@ -31,9 +31,8 @@
 
 | Shortcut | Why Acceptable Now | What Could Go Wrong | Signal It Needs Fixing | Effort to Fix |
 |---|---|---|---|---|
-| `POST /api/claims/upload` returns `501` | Foundation phase focuses on schema, auth, and UI shell | Analysts cannot ingest CSVs yet | Phase 2 implementation begins | 1–2 days |
-| `SpendService` returns placeholder `0.00` spend | Depends on `ClaimVersion` ingestion in Phase 2 | Dashboard shows `0.00` spend until ingestion is wired | Claim upload is implemented | 0.5–1 day |
 | Seed runs inside API container CMD | Convenient for `docker compose up` single-command startup | Multiple replicas racing on startup in production | Scaling API past 1 replica | 2 hours (move to one-off migration job) |
 | Synchronous Multer memory upload | Assessment CSVs are ~200–300 rows | Large files (200k+ rows) could exhaust API heap | Upload latency > 2s or OOM | 1–2 days (stream to S3 + worker queue) |
-| E2E tests mock `PrismaService` | Allows fast CI execution without a live DB container | Doesn't catch Postgres-specific SQL/constraint bugs | Before production release | 0.5 day (add Postgres service container in CI) |
+| In-memory aggregation in `SpendService` | ~1,750 members and ~2,000 claims load in milliseconds | Query latency grows linearly at 100k+ claims | `/api/spend/summary` p95 > 500ms | 0.5–1 day (materialized `MemberPolicySpend` table) |
+| Unit & E2E tests mock `PrismaService` | Allows fast CI execution without a live DB container | Doesn't catch Postgres-specific SQL/constraint bugs | Before production release | 0.5 day (add Postgres service container in CI) |
 
