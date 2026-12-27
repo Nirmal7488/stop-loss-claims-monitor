@@ -193,7 +193,7 @@ export class SpendService {
         groupName: g.name,
         spend: Number((spendByGroup.get(g.id) ?? new Prisma.Decimal(0)).toFixed(2)),
       })),
-      topMembers: rankedMembers.slice(0, 25),
+      topMembers: rankedMembers,
     };
   }
 

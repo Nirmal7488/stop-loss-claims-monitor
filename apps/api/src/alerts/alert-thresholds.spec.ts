@@ -10,20 +10,20 @@ describe('Alert Threshold Rules', () => {
       claim: {
         findMany: jest.fn().mockResolvedValue([
           {
+            memberId: 'm-1',
+            policyId: 'pol-1',
             currentVersion: 0,
-            versions: [
-              { versionNumber: 0, effectiveAmount: '52000.00' },
-            ],
+            versions: [{ versionNumber: 0, effectiveAmount: '52000.00' }],
           },
         ]),
       },
       policy: {
-        findUnique: jest.fn().mockResolvedValue({
-          specificDeductible: '50000.00',
-        }),
+        findMany: jest.fn().mockResolvedValue([
+          { id: 'pol-1', specificDeductible: '50000.00' },
+        ]),
       },
       laserDeductible: {
-        findUnique: jest.fn().mockResolvedValue(null),
+        findMany: jest.fn().mockResolvedValue([]),
       },
       alert: { createMany },
     } as unknown as Prisma.TransactionClient;
@@ -52,22 +52,26 @@ describe('Alert Threshold Rules', () => {
       claim: {
         findMany: jest.fn().mockResolvedValue([
           {
+            memberId: 'm-7',
+            policyId: 'pol-1',
             currentVersion: 0,
-            versions: [
-              { versionNumber: 0, effectiveAmount: '60000.00' }, // 50% of 120k laser
-            ],
+            versions: [{ versionNumber: 0, effectiveAmount: '60000.00' }],
           },
         ]),
       },
       policy: {
-        findUnique: jest.fn().mockResolvedValue({
-          specificDeductible: '50000.00',
-        }),
+        findMany: jest.fn().mockResolvedValue([
+          { id: 'pol-1', specificDeductible: '50000.00' },
+        ]),
       },
       laserDeductible: {
-        findUnique: jest.fn().mockResolvedValue({
-          specificDeductible: '120000.00',
-        }),
+        findMany: jest.fn().mockResolvedValue([
+          {
+            memberId: 'm-7',
+            policyId: 'pol-1',
+            specificDeductible: '120000.00',
+          },
+        ]),
       },
       alert: { createMany },
     } as unknown as Prisma.TransactionClient;

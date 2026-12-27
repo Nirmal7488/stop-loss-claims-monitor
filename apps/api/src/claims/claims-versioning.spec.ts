@@ -62,6 +62,7 @@ describe('TPA Parsers & Claim Versioning Rules', () => {
 
   describe('ClaimsService versioning rules', () => {
     function buildService(existingClaims: unknown[] = []) {
+      let findManyCall = 0;
       const tx = {
         claimUpload: {
           create: jest.fn().mockResolvedValue({ id: 'upload-1' }),
@@ -83,18 +84,21 @@ describe('TPA Parsers & Claim Versioning Rules', () => {
           ]),
         },
         claim: {
-          findMany: jest.fn().mockResolvedValue(existingClaims),
-          create: jest.fn().mockImplementation(({ data }) =>
-            Promise.resolve({
-              id: 'claim-new',
-              ...data,
-              versions: [{ ...data.versions.create }],
-            }),
-          ),
+          findMany: jest.fn().mockImplementation(({ where }) => {
+            findManyCall++;
+            if (findManyCall === 1) {
+              return Promise.resolve(existingClaims);
+            }
+            const numbers: string[] = where?.claimNumber?.in ?? [];
+            return Promise.resolve(
+              numbers.map((num, idx) => ({ id: `claim-new-${idx}`, claimNumber: num })),
+            );
+          }),
+          createMany: jest.fn().mockResolvedValue({ count: 1 }),
           update: jest.fn().mockResolvedValue({}),
         },
         claimVersion: {
-          create: jest.fn().mockImplementation(({ data }) => Promise.resolve(data)),
+          createMany: jest.fn().mockResolvedValue({ count: 1 }),
         },
         failedClaimRow: {
           createMany: jest.fn().mockResolvedValue({ count: 0 }),
@@ -111,7 +115,7 @@ describe('TPA Parsers & Claim Versioning Rules', () => {
       };
 
       const alertEvaluator = {
-        evaluateMemberPolicyAlerts: jest.fn().mockResolvedValue(0),
+        evaluateBatchMemberPolicyAlerts: jest.fn().mockResolvedValue(0),
       };
 
       const service = new ClaimsService(
@@ -178,7 +182,7 @@ describe('TPA Parsers & Claim Versioning Rules', () => {
       ]);
 
       await service.uploadFile(analyst, file);
-      const createArg = tx.claim.create.mock.calls[0][0].data.versions.create;
+      const createArg = tx.claimVersion.createMany.mock.calls[0][0].data[0];
       expect(createArg.rawAmount.toFixed(2)).toBe('4011.12');
       expect(createArg.effectiveAmount.toFixed(2)).toBe('0.00');
     });
@@ -245,7 +249,7 @@ describe('TPA Parsers & Claim Versioning Rules', () => {
       const res = await service.uploadFile(analyst, file);
       expect(res.successfulRows).toBe(1);
       expect(res.failedRows).toBe(0);
-      expect(tx.claimVersion.create).not.toHaveBeenCalled();
+      expect(tx.claimVersion.createMany).not.toHaveBeenCalled();
       expect(tx.claim.update).not.toHaveBeenCalled();
     });
 

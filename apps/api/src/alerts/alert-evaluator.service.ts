@@ -10,68 +10,90 @@ const THRESHOLD_RATIOS: ReadonlyArray<{
   { threshold: AlertThreshold.PCT_100, ratio: '1.00' },
 ];
 
+export interface MemberPolicyPair {
+  memberId: string;
+  policyId: string;
+}
+
 @Injectable()
 export class AlertEvaluatorService {
   /**
-   * Recomputes current spend for (memberId, policyId) using only the currentVersion
-   * of each claim, compares against effective deductible (laser override or policy
-   * default), and inserts any newly crossed 50/75/100% alerts (at most once each).
+   * Evaluates 50/75/100% deductible alerts for a batch of (memberId, policyId)
+   * pairs in 3 bulk queries + 1 createMany, avoiding N+1 roundtrips.
    */
-  async evaluateMemberPolicyAlerts(
+  async evaluateBatchMemberPolicyAlerts(
     tx: Prisma.TransactionClient,
     groupId: string,
-    memberId: string,
-    policyId: string,
+    pairs: MemberPolicyPair[],
   ): Promise<number> {
-    const [claims, policy, laser] = await Promise.all([
+    if (pairs.length === 0) return 0;
+
+    const memberIds = Array.from(new Set(pairs.map((p) => p.memberId)));
+    const policyIds = Array.from(new Set(pairs.map((p) => p.policyId)));
+
+    const [claims, policies, lasers] = await Promise.all([
       tx.claim.findMany({
-        where: { memberId, policyId },
-        include: {
-          versions: true,
-        },
-      }),
-      tx.policy.findUnique({
-        where: { id: policyId },
-        select: { specificDeductible: true },
-      }),
-      tx.laserDeductible.findUnique({
         where: {
-          memberId_policyId: { memberId, policyId },
+          groupId,
+          memberId: { in: memberIds },
+          policyId: { in: policyIds },
         },
-        select: { specificDeductible: true },
+        include: { versions: true },
+      }),
+      tx.policy.findMany({
+        where: { id: { in: policyIds } },
+        select: { id: true, specificDeductible: true },
+      }),
+      tx.laserDeductible.findMany({
+        where: {
+          memberId: { in: memberIds },
+          policyId: { in: policyIds },
+        },
+        select: { memberId: true, policyId: true, specificDeductible: true },
       }),
     ]);
 
-    if (!policy) return 0;
-
-    const deductible = new Prisma.Decimal(
-      laser ? laser.specificDeductible : policy.specificDeductible,
+    const policyMap = new Map(policies.map((p) => [p.id, p.specificDeductible]));
+    const laserMap = new Map(
+      lasers.map((l) => [`${l.memberId}::${l.policyId}`, l.specificDeductible]),
     );
-    if (deductible.lte(0)) return 0;
 
-    let spend = new Prisma.Decimal(0);
+    const spendMap = new Map<string, Prisma.Decimal>();
     for (const claim of claims) {
+      if (!claim.policyId) continue;
       const current = claim.versions.find(
         (v) => v.versionNumber === claim.currentVersion,
       );
-      if (current) {
-        spend = spend.add(current.effectiveAmount);
-      }
+      if (!current) continue;
+      const key = `${claim.memberId}::${claim.policyId}`;
+      const prev = spendMap.get(key) ?? new Prisma.Decimal(0);
+      spendMap.set(key, prev.add(current.effectiveAmount));
     }
 
     const alertsToCreate: Prisma.AlertCreateManyInput[] = [];
-    for (const { threshold, ratio } of THRESHOLD_RATIOS) {
-      const thresholdAmount = deductible.mul(ratio);
-      if (spend.gte(thresholdAmount)) {
-        alertsToCreate.push({
-          groupId,
-          memberId,
-          policyId,
-          threshold,
-          spendAtTrigger: spend,
-          deductibleAtTrigger: deductible,
-          status: AlertStatus.OPEN,
-        });
+    for (const { memberId, policyId } of pairs) {
+      const policyDeductible = policyMap.get(policyId);
+      if (!policyDeductible) continue;
+
+      const key = `${memberId}::${policyId}`;
+      const deductible = new Prisma.Decimal(
+        laserMap.get(key) ?? policyDeductible,
+      );
+      if (deductible.lte(0)) continue;
+
+      const spend = spendMap.get(key) ?? new Prisma.Decimal(0);
+      for (const { threshold, ratio } of THRESHOLD_RATIOS) {
+        if (spend.gte(deductible.mul(ratio))) {
+          alertsToCreate.push({
+            groupId,
+            memberId,
+            policyId,
+            threshold,
+            spendAtTrigger: spend,
+            deductibleAtTrigger: deductible,
+            status: AlertStatus.OPEN,
+          });
+        }
       }
     }
 
@@ -83,5 +105,19 @@ export class AlertEvaluatorService {
     });
 
     return result.count;
+  }
+
+  /**
+   * Single-pair convenience wrapper.
+   */
+  async evaluateMemberPolicyAlerts(
+    tx: Prisma.TransactionClient,
+    groupId: string,
+    memberId: string,
+    policyId: string,
+  ): Promise<number> {
+    return this.evaluateBatchMemberPolicyAlerts(tx, groupId, [
+      { memberId, policyId },
+    ]);
   }
 }

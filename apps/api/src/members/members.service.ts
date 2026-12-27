@@ -40,7 +40,6 @@ export class MembersService {
         },
       },
       orderBy: [{ groupId: 'asc' }, { memberCode: 'asc' }],
-      take: 200,
     });
   }
 

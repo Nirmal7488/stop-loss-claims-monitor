@@ -1,6 +1,7 @@
 'use client';
 
 import { useQuery } from '@tanstack/react-query';
+import type { ColumnDef } from '@tanstack/react-table';
 import { BellRing, Building2, DollarSign, Users } from 'lucide-react';
 import {
   Bar,
@@ -11,6 +12,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
+import { DataTable } from '@/components/shared/data-table';
 import { EmptyState } from '@/components/shared/empty-state';
 import { ErrorState } from '@/components/shared/error-state';
 import { LoadingSkeleton } from '@/components/shared/loading-skeleton';
@@ -25,7 +27,79 @@ import {
 } from '@/components/ui/card';
 import { apiRequest } from '@/lib/api-client';
 import { formatCurrency } from '@/lib/utils';
-import type { ClaimUploadRecord, SpendSummary } from '@/types/api';
+import type {
+  ClaimUploadRecord,
+  RankedMemberSpend,
+  SpendSummary,
+} from '@/types/api';
+
+const memberSpendColumns: ColumnDef<RankedMemberSpend, unknown>[] = [
+  {
+    id: 'member',
+    header: 'Member',
+    cell: ({ row }) => (
+      <div>
+        <p className="font-medium text-slate-900">{row.original.memberName}</p>
+        <p className="font-mono text-xs text-slate-500">
+          {row.original.memberCode}
+        </p>
+      </div>
+    ),
+  },
+  { accessorKey: 'groupId', header: 'Group' },
+  {
+    accessorKey: 'spend',
+    header: 'Spend',
+    cell: ({ row }) => (
+      <span className="font-medium">{formatCurrency(row.original.spend)}</span>
+    ),
+  },
+  {
+    id: 'deductible',
+    header: 'Deductible',
+    cell: ({ row }) => (
+      <span>
+        {formatCurrency(row.original.deductible)}
+        {row.original.isLasered ? (
+          <Badge variant="warning" className="ml-1.5">
+            Laser
+          </Badge>
+        ) : null}
+      </span>
+    ),
+  },
+  {
+    accessorKey: 'percentUsed',
+    header: '% Used',
+    cell: ({ row }) => {
+      const pct = row.original.percentUsed;
+      return (
+        <Badge
+          variant={
+            pct >= 100
+              ? 'danger'
+              : pct >= 75
+                ? 'warning'
+                : pct >= 50
+                  ? 'info'
+                  : 'default'
+          }
+        >
+          {pct.toFixed(1)}%
+        </Badge>
+      );
+    },
+  },
+  {
+    accessorKey: 'excess',
+    header: 'Excess',
+    cell: ({ row }) => (
+      <span className="font-medium text-slate-900">
+        {formatCurrency(row.original.excess)}
+      </span>
+    ),
+  },
+];
 
 export function DashboardOverview() {
   const summaryQuery = useQuery({
@@ -174,71 +248,13 @@ export function DashboardOverview() {
           </CardDescription>
         </CardHeader>
         <CardContent>
-          {topMembers.length === 0 ? (
-            <EmptyState
-              title="No member spend recorded"
-              description="Upload a monthly TPA claim file to calculate member spend and excess."
-            />
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-sm">
-                <thead className="border-b border-slate-200 text-left text-xs uppercase text-slate-500">
-                  <tr>
-                    <th className="py-2 pr-4">Member</th>
-                    <th className="py-2 pr-4">Group</th>
-                    <th className="py-2 pr-4">Spend</th>
-                    <th className="py-2 pr-4">Deductible</th>
-                    <th className="py-2 pr-4">% Used</th>
-                    <th className="py-2">Excess</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {topMembers.slice(0, 10).map((m) => (
-                    <tr key={`${m.memberId}-${m.policyId}`}>
-                      <td className="py-2.5 pr-4">
-                        <p className="font-medium text-slate-900">
-                          {m.memberName}
-                        </p>
-                        <p className="font-mono text-xs text-slate-500">
-                          {m.memberCode}
-                        </p>
-                      </td>
-                      <td className="py-2.5 pr-4">{m.groupId}</td>
-                      <td className="py-2.5 pr-4 font-medium">
-                        {formatCurrency(m.spend)}
-                      </td>
-                      <td className="py-2.5 pr-4">
-                        {formatCurrency(m.deductible)}
-                        {m.isLasered ? (
-                          <Badge variant="warning" className="ml-1.5">
-                            Laser
-                          </Badge>
-                        ) : null}
-                      </td>
-                      <td className="py-2.5 pr-4">
-                        <Badge
-                          variant={
-                            m.percentUsed >= 100
-                              ? 'danger'
-                              : m.percentUsed >= 75
-                                ? 'warning'
-                                : m.percentUsed >= 50
-                                  ? 'info'
-                                  : 'default'
-                          }
-                        >
-                          {m.percentUsed.toFixed(1)}%
-                        </Badge>
-                      </td>
-                      <td className="py-2.5 font-medium text-slate-900">
-                        {formatCurrency(m.excess)}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
+          <DataTable
+            columns={memberSpendColumns}
+            data={topMembers}
+            pageSize={25}
+            emptyTitle="No member spend recorded"
+            emptyDescription="Upload a monthly TPA claim file to calculate member spend and excess."
+          />
         </CardContent>
       </Card>
     </div>
